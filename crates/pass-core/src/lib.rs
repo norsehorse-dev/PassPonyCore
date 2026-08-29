@@ -12,6 +12,8 @@ pub mod crypto;
 pub mod entry;
 pub mod generate;
 pub mod git;
+#[cfg(feature = "passkey")]
+pub mod passkey;
 pub mod store;
 pub mod totp;
 
