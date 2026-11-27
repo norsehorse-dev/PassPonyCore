@@ -36,9 +36,15 @@ const FLAG_BE: u8 = 0x08;
 const FLAG_BS: u8 = 0x10;
 const FLAG_AT: u8 = 0x40;
 
-/// AAGUID: all zero, which is what an authenticator without attestation
-/// reports.
-const AAGUID: [u8; 16] = [0; 16];
+/// PassPony's AAGUID, `8f2a7492-b7b5-4ed4-90be-dc8e19258789`. It says which
+/// passkey provider made a credential, so a site's account page and the
+/// system's passkey list can name PassPony. It is the same on every device
+/// and says nothing about the user. Passkeys made before 3.0 were
+/// registered with the all-zero AAGUID and stay that way at their sites;
+/// signing in never sends it.
+pub const AAGUID: [u8; 16] = [
+    0x8f, 0x2a, 0x74, 0x92, 0xb7, 0xb5, 0x4e, 0xd4, 0x90, 0xbe, 0xdc, 0x8e, 0x19, 0x25, 0x87, 0x89,
+];
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum WebAuthnError {
@@ -493,7 +499,12 @@ mod tests {
         assert_eq!(&ad[..32], Sha256::digest(b"webauthn.io").as_slice());
         assert_eq!(ad[32], 0x5d, "UP UV BE BS AT");
         assert_eq!(&ad[33..37], &[0, 0, 0, 0]);
-        assert_eq!(&ad[37..53], &[0; 16]);
+        assert_eq!(&ad[37..53], &AAGUID);
+        let aaguid: String = ad[37..53].iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            aaguid, "8f2a7492b7b54ed490bedc8e19258789",
+            "the AAGUID is public and registered; it never changes"
+        );
         assert_eq!(&ad[53..55], &[0, 16]);
         assert_eq!(&ad[55..71], reg.credential_id.as_slice());
         let cose = &ad[71..];

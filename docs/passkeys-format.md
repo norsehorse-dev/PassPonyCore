@@ -157,6 +157,15 @@ the FFI, means the two providers cannot drift and the CBOR encoder is
 written and tested once. Both platforms hand the provider a
 `clientDataHash`; neither provider builds client data itself.
 
+**AAGUID (3.0).** New passkeys are registered with PassPony's AAGUID,
+`8f2a7492-b7b5-4ed4-90be-dc8e19258789`, in the attested credential data.
+It identifies the provider only: it is one constant for every install on
+both platforms, and attestation stays `none`, so it is a label, not proof.
+Passkeys made by 2.x carry the all-zero AAGUID at their sites and keep
+working; an assertion never includes it. The value is listed in the
+community registry at `passkeydeveloper/passkey-authenticator-aaguids` so
+sites that show a provider name can show "PassPony".
+
 **Platform floors.** Android: a provider is a
 `CredentialProviderService` (`androidx.credentials.provider`) with three
 callbacks, `onBeginCreateCredentialRequest`, `onBeginGetCredentialRequest`,
