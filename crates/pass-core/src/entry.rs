@@ -259,6 +259,88 @@ impl Entry {
         false
     }
 
+    /// Notes (3.0): the lines after the first that are neither a
+    /// `key: value` field nor an `otpauth://` line, which is the free text
+    /// `pass insert -m` users put under the password. Returned joined with
+    /// `\n`, without a `\r` from a CRLF editor and without blank lines at
+    /// either end. A line with a colon in it is a field, not a note; that
+    /// is the price of keeping notes as plain lines every pass tool shows.
+    pub fn notes(&self) -> String {
+        let mut lines: Vec<&str> = self.lines().skip(1).filter_map(Self::note_text).collect();
+        while lines.first().is_some_and(|l| l.trim().is_empty()) {
+            lines.remove(0);
+        }
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        lines.join("\n")
+    }
+
+    /// Replace the notes with `text`. Does nothing, byte for byte, when
+    /// `text` is what `notes()` already returns. Otherwise every note line
+    /// is removed (blank lines after the first line are notes too) and
+    /// `text` is appended at the end, one line per line. Fields, the
+    /// `otpauth://` line, the password line and any line that is not valid
+    /// UTF-8 keep their bytes and their order. Empty `text` just removes
+    /// the notes. An empty entry gets an empty password line first, so a
+    /// note never becomes the password.
+    pub fn set_notes(&mut self, text: &str) {
+        let mut wanted: Vec<&str> = text
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        while wanted.first().is_some_and(|l| l.trim().is_empty()) {
+            wanted.remove(0);
+        }
+        while wanted.last().is_some_and(|l| l.trim().is_empty()) {
+            wanted.pop();
+        }
+        if wanted.join("\n") == self.notes() {
+            return;
+        }
+        let mut out: Vec<u8> = Vec::with_capacity(self.raw.len() + text.len() + 2);
+        let raw_len = self.raw.len();
+        let mut offset = 0usize;
+        let mut line_no = 0usize;
+        while offset < raw_len {
+            let end = self.raw[offset..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map(|i| offset + i)
+                .unwrap_or(raw_len);
+            let stop = if end < raw_len { end + 1 } else { end };
+            let is_note = line_no > 0 && Self::note_text(&self.raw[offset..end]).is_some();
+            if !is_note {
+                out.extend_from_slice(&self.raw[offset..stop]);
+            }
+            offset = stop;
+            line_no += 1;
+        }
+        if !wanted.is_empty() {
+            // An empty entry gets an empty password line; a last line
+            // with no newline gets its newline.
+            if out.is_empty() || !out.ends_with(b"\n") {
+                out.push(b'\n');
+            }
+            for line in wanted {
+                out.extend_from_slice(line.as_bytes());
+                out.push(b'\n');
+            }
+        }
+        self.raw = out;
+    }
+
+    /// The text of a line when it is a note line: valid UTF-8, no colon,
+    /// not an `otpauth://` URI. A trailing `\r` is not part of the text.
+    fn note_text(line: &[u8]) -> Option<&str> {
+        let text = std::str::from_utf8(line).ok()?;
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        if text.starts_with("otpauth://") || text.contains(':') {
+            return None;
+        }
+        Some(text)
+    }
+
     /// Byte range of the first `otpauth://` line's text: from the line start
     /// up to, but not including, its `\n` and any `\r` right before it.
     fn otpauth_span(&self) -> Option<(usize, usize)> {
@@ -317,6 +399,71 @@ mod tests {
         assert_eq!(last.to_bytes(), b"pw\n");
     }
     use super::*;
+
+    #[test]
+    fn notes_are_the_plain_lines() {
+        let e = Entry::from_bytes(
+            b"pw\nusername: kevin\n\nfirst line\nsecond line\r\n\notpauth://totp/x?secret=AAAA\nurl: example.com\nlast\n\n"
+                .to_vec(),
+        );
+        assert_eq!(e.notes(), "first line\nsecond line\n\nlast");
+        assert_eq!(
+            Entry::from_bytes(b"pw\nusername: kevin\n".to_vec()).notes(),
+            ""
+        );
+        assert_eq!(Entry::from_bytes(b"only a password".to_vec()).notes(), "");
+        // The first line is the password even when it looks like a note.
+        assert_eq!(
+            Entry::from_bytes(b"looks like a note\nreal note\n".to_vec()).notes(),
+            "real note"
+        );
+    }
+
+    #[test]
+    fn set_notes_touches_only_note_lines() {
+        let original =
+            b"pw\nusername: kevin\nold note\nurl: example.com\notpauth://totp/x?secret=AAAA\n"
+                .to_vec();
+        let mut same = Entry::from_bytes(original.clone());
+        same.set_notes("old note");
+        assert_eq!(
+            same.to_bytes(),
+            original.as_slice(),
+            "unchanged notes change nothing"
+        );
+
+        let mut e = Entry::from_bytes(original.clone());
+        e.set_notes("new note\nsecond line");
+        assert_eq!(
+            e.to_bytes(),
+            b"pw\nusername: kevin\nurl: example.com\notpauth://totp/x?secret=AAAA\nnew note\nsecond line\n"
+        );
+        assert_eq!(e.notes(), "new note\nsecond line");
+        assert_eq!(e.password(), b"pw");
+        assert_eq!(e.fields().len(), 2);
+
+        e.set_notes("");
+        assert_eq!(
+            e.to_bytes(),
+            b"pw\nusername: kevin\nurl: example.com\notpauth://totp/x?secret=AAAA\n"
+        );
+
+        let mut bare = Entry::from_bytes(b"pw".to_vec());
+        bare.set_notes("a note");
+        assert_eq!(bare.to_bytes(), b"pw\na note\n");
+
+        let mut empty = Entry::from_bytes(Vec::new());
+        empty.set_notes("a note");
+        assert_eq!(empty.to_bytes(), b"\na note\n");
+        assert_eq!(empty.password(), b"");
+
+        // CRLF lines that are not notes keep their endings; a binary line
+        // is neither read nor removed.
+        let mut crlf = Entry::from_bytes(b"pw\r\nurl: x\r\nnote\r\n\xff\xfe\n".to_vec());
+        assert_eq!(crlf.notes(), "note");
+        crlf.set_notes("other");
+        assert_eq!(crlf.to_bytes(), b"pw\r\nurl: x\r\n\xff\xfe\nother\n");
+    }
 
     const URI: &str = "otpauth://totp/Example:kevin?secret=JBSWY3DPEHPK3PXP&issuer=Example";
     const URI2: &str = "otpauth://totp/Other:kevin?secret=NBSWY3DPO5XXE3DE&issuer=Other";

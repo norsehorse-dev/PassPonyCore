@@ -421,6 +421,23 @@ pub fn entry_set_field(content: Vec<u8>, key: String, value: String) -> Vec<u8> 
     entry.to_bytes().to_vec()
 }
 
+/// The entry's notes (3.0): the lines after the first that are neither
+/// a `key: value` field nor an `otpauth://` line, joined with `\n`.
+#[uniffi::export]
+pub fn entry_notes(content: Vec<u8>) -> String {
+    pass_core::entry::Entry::from_bytes(content).notes()
+}
+
+/// Content with its notes replaced by `notes`; unchanged, byte for byte,
+/// when they already match. A line with a colon in it will read back as
+/// a field, not a note.
+#[uniffi::export]
+pub fn entry_set_notes(content: Vec<u8>, notes: String) -> Vec<u8> {
+    let mut entry = pass_core::entry::Entry::from_bytes(content);
+    entry.set_notes(&notes);
+    entry.to_bytes().to_vec()
+}
+
 /// Byte-faithful password replacement; returns the new full plaintext.
 #[uniffi::export]
 pub fn entry_set_password(content: Vec<u8>, password: Vec<u8>) -> Vec<u8> {
