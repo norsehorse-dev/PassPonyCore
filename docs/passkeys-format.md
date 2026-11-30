@@ -166,6 +166,15 @@ working; an assertion never includes it. The value is listed in the
 community registry at `passkeydeveloper/passkey-authenticator-aaguids` so
 sites that show a provider name can show "PassPony".
 
+**Device-bound passkeys (3.0, iOS).** A second kind whose key is made in
+the Secure Enclave and never leaves it. Nothing about it is written to an
+entry, so it needs no store and does not sync, back up or export. It is
+registered with its own AAGUID, `de36bde8-b9fe-4c49-a9df-4d27ec12224c`,
+and with the backup-eligible and backup-state flags clear, which is how a
+relying party tells it from a synced one. The core builds its bytes
+(`register_device_bound`, `assert_device_bound`); the app keeps the key
+handle and the account details.
+
 **Platform floors.** Android: a provider is a
 `CredentialProviderService` (`androidx.credentials.provider`) with three
 callbacks, `onBeginCreateCredentialRequest`, `onBeginGetCredentialRequest`,

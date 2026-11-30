@@ -125,6 +125,41 @@ pub fn passkey_register(
     })
 }
 
+/// A new device-bound passkey (3.0): nothing goes in an entry.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PasskeyDeviceRegistration {
+    pub credential_id: Vec<u8>,
+    pub authenticator_data: Vec<u8>,
+    pub attestation_object: Vec<u8>,
+    pub public_key_spki: Vec<u8>,
+}
+
+/// A registration around a key made in the device's secure hardware; `x`
+/// and `y` are its public coordinates. It carries the device-bound AAGUID
+/// and leaves the backup flags clear.
+#[uniffi::export]
+pub fn passkey_register_device_bound(
+    rp_id: String,
+    x: Vec<u8>,
+    y: Vec<u8>,
+    user_verified: bool,
+) -> Result<PasskeyDeviceRegistration, PasskeyError> {
+    let r = webauthn::register_device_bound(&rp_id, &x, &y, user_verified)?;
+    Ok(PasskeyDeviceRegistration {
+        credential_id: r.credential_id,
+        authenticator_data: r.authenticator_data,
+        attestation_object: r.attestation_object,
+        public_key_spki: r.public_key_spki,
+    })
+}
+
+/// The authenticator data of a sign-in with a device-bound passkey. Sign
+/// `passkey_signed_message(this, client_data_hash)` in hardware (ES256).
+#[uniffi::export]
+pub fn passkey_device_authenticator_data(rp_id: String, user_verified: bool) -> Vec<u8> {
+    webauthn::assert_device_bound(&rp_id, user_verified)
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PasskeyAssertion {
     pub credential_id: Vec<u8>,

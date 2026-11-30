@@ -46,6 +46,23 @@ pub const AAGUID: [u8; 16] = [
     0x8f, 0x2a, 0x74, 0x92, 0xb7, 0xb5, 0x4e, 0xd4, 0x90, 0xbe, 0xdc, 0x8e, 0x19, 0x25, 0x87, 0x89,
 ];
 
+/// The AAGUID of a device-bound PassPony passkey,
+/// `de36bde8-b9fe-4c49-a9df-4d27ec12224c` (3.0). Its key is made inside
+/// the device's secure hardware, never leaves it and is not in the store,
+/// so a relying party that cares can tell the two kinds apart.
+pub const AAGUID_DEVICE_BOUND: [u8; 16] = [
+    0xde, 0x36, 0xbd, 0xe8, 0xb9, 0xfe, 0x4c, 0x49, 0xa9, 0xdf, 0x4d, 0x27, 0xec, 0x12, 0x22, 0x4c,
+];
+
+/// Which kind of passkey the bytes are for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Authenticator {
+    /// The key is a line in a synced entry: backup eligible, backed up.
+    Synced,
+    /// The key lives in one device's secure hardware: neither.
+    DeviceBound,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum WebAuthnError {
     #[error("request JSON is not valid: {0}")]
@@ -108,8 +125,11 @@ pub fn spki_es256(x: &[u8], y: &[u8]) -> Result<Vec<u8>, WebAuthnError> {
     Ok(out)
 }
 
-fn flags(user_verified: bool, attested: bool) -> u8 {
-    let mut f = FLAG_UP | FLAG_BE | FLAG_BS;
+fn flags(kind: Authenticator, user_verified: bool, attested: bool) -> u8 {
+    let mut f = FLAG_UP;
+    if kind == Authenticator::Synced {
+        f |= FLAG_BE | FLAG_BS;
+    }
     if user_verified {
         f |= FLAG_UV;
     }
@@ -119,18 +139,34 @@ fn flags(user_verified: bool, attested: bool) -> u8 {
     f
 }
 
-/// Authenticator data: rpIdHash, flags, a zero counter, and for a
-/// registration the attested credential data.
+/// Authenticator data for a synced passkey: rpIdHash, flags, a zero
+/// counter, and for a registration the attested credential data.
 pub fn authenticator_data(
     rp_id: &str,
     user_verified: bool,
     attested: Option<(&[u8], &[u8])>,
 ) -> Vec<u8> {
+    authenticator_data_for(Authenticator::Synced, rp_id, user_verified, attested)
+}
+
+/// Authenticator data for either kind. A device-bound passkey reports its
+/// own AAGUID and leaves the two backup flags clear. The counter stays
+/// zero for both: the hardware keeps no counter, and a made-up one would
+/// only add a way to break sign-in.
+pub fn authenticator_data_for(
+    kind: Authenticator,
+    rp_id: &str,
+    user_verified: bool,
+    attested: Option<(&[u8], &[u8])>,
+) -> Vec<u8> {
     let mut out = Sha256::digest(rp_id.as_bytes()).to_vec();
-    out.push(flags(user_verified, attested.is_some()));
+    out.push(flags(kind, user_verified, attested.is_some()));
     out.extend_from_slice(&[0, 0, 0, 0]);
     if let Some((credential_id, cose_key)) = attested {
-        out.extend_from_slice(&AAGUID);
+        out.extend_from_slice(match kind {
+            Authenticator::Synced => &AAGUID,
+            Authenticator::DeviceBound => &AAGUID_DEVICE_BOUND,
+        });
         out.extend_from_slice(&(credential_id.len() as u16).to_be_bytes());
         out.extend_from_slice(credential_id);
         out.extend_from_slice(cose_key);
@@ -249,6 +285,47 @@ fn register_with_id(
         authenticator_data: auth_data,
         public_key_spki: spki_es256(x, y)?,
     })
+}
+
+/// A new device-bound passkey (3.0). There is nothing to store in an
+/// entry: the platform keeps the hardware key's handle and the account
+/// details itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceRegistration {
+    pub credential_id: Vec<u8>,
+    pub authenticator_data: Vec<u8>,
+    pub attestation_object: Vec<u8>,
+    pub public_key_spki: Vec<u8>,
+}
+
+/// Build a registration around a key the platform made in secure
+/// hardware. Only its public coordinates come here.
+pub fn register_device_bound(
+    rp_id: &str,
+    x: &[u8],
+    y: &[u8],
+    user_verified: bool,
+) -> Result<DeviceRegistration, WebAuthnError> {
+    let credential_id = new_credential_id()?;
+    let cose = cose_es256_key(x, y)?;
+    let auth_data = authenticator_data_for(
+        Authenticator::DeviceBound,
+        rp_id,
+        user_verified,
+        Some((&credential_id, &cose)),
+    );
+    Ok(DeviceRegistration {
+        credential_id,
+        attestation_object: attestation_object_none(&auth_data),
+        authenticator_data: auth_data,
+        public_key_spki: spki_es256(x, y)?,
+    })
+}
+
+/// The authenticator data of a sign-in with a device-bound passkey. The
+/// platform signs `signed_message(this, client_data_hash)` in hardware.
+pub fn assert_device_bound(rp_id: &str, user_verified: bool) -> Vec<u8> {
+    authenticator_data_for(Authenticator::DeviceBound, rp_id, user_verified, None)
 }
 
 /// What a sign-in needs from a stored passkey. The platform signs
@@ -479,6 +556,35 @@ mod tests {
             point.x().unwrap().to_vec(),
             point.y().unwrap().to_vec(),
         )
+    }
+
+    #[test]
+    fn device_bound_bytes_differ_only_where_they_should() {
+        let (_, _, x, y) = platform_key();
+        let reg = register_device_bound("webauthn.io", &x, &y, true).unwrap();
+        let ad = &reg.authenticator_data;
+        assert_eq!(&ad[..32], Sha256::digest(b"webauthn.io").as_slice());
+        assert_eq!(ad[32], 0x45, "UP UV AT, and neither backup flag");
+        assert_eq!(&ad[33..37], &[0, 0, 0, 0]);
+        let aaguid: String = ad[37..53].iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            aaguid, "de36bde8b9fe4c49a9df4d27ec12224c",
+            "the device-bound AAGUID is public and registered; it never changes"
+        );
+        assert_ne!(AAGUID, AAGUID_DEVICE_BOUND);
+        assert_eq!(&ad[53..55], &[0, 16]);
+        assert_eq!(&ad[55..71], reg.credential_id.as_slice());
+        assert_eq!(ad.len(), 71 + 77);
+        assert!(reg
+            .attestation_object
+            .starts_with(b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58"));
+
+        let signin = assert_device_bound("webauthn.io", true);
+        assert_eq!(signin.len(), 37);
+        assert_eq!(signin[32], 0x05, "UP UV");
+        assert_eq!(assert_device_bound("webauthn.io", false)[32], 0x01, "UP");
+        // A synced passkey's sign-in keeps both backup flags.
+        assert_eq!(authenticator_data("webauthn.io", true, None)[32], 0x1d);
     }
 
     #[test]
