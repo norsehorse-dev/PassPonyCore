@@ -59,7 +59,11 @@ pub const AAGUID_DEVICE_BOUND: [u8; 16] = [
 pub enum Authenticator {
     /// The key is a line in a synced entry: backup eligible, backed up.
     Synced,
-    /// The key lives in one device's secure hardware: neither.
+    /// The key lives in one device's secure hardware. Reported as backup
+    /// eligible but not backed up: iOS refuses a registration from a
+    /// credential provider whose backup-eligible flag is clear (found on a
+    /// device, Nov 2026), and backup state is the flag that says whether a
+    /// copy exists anywhere else. For this kind it never does.
     DeviceBound,
 }
 
@@ -126,9 +130,9 @@ pub fn spki_es256(x: &[u8], y: &[u8]) -> Result<Vec<u8>, WebAuthnError> {
 }
 
 fn flags(kind: Authenticator, user_verified: bool, attested: bool) -> u8 {
-    let mut f = FLAG_UP;
+    let mut f = FLAG_UP | FLAG_BE;
     if kind == Authenticator::Synced {
-        f |= FLAG_BE | FLAG_BS;
+        f |= FLAG_BS;
     }
     if user_verified {
         f |= FLAG_UV;
@@ -150,7 +154,7 @@ pub fn authenticator_data(
 }
 
 /// Authenticator data for either kind. A device-bound passkey reports its
-/// own AAGUID and leaves the two backup flags clear. The counter stays
+/// own AAGUID and leaves the backup-state flag clear. The counter stays
 /// zero for both: the hardware keeps no counter, and a made-up one would
 /// only add a way to break sign-in.
 pub fn authenticator_data_for(
@@ -564,7 +568,7 @@ mod tests {
         let reg = register_device_bound("webauthn.io", &x, &y, true).unwrap();
         let ad = &reg.authenticator_data;
         assert_eq!(&ad[..32], Sha256::digest(b"webauthn.io").as_slice());
-        assert_eq!(ad[32], 0x45, "UP UV AT, and neither backup flag");
+        assert_eq!(ad[32], 0x4d, "UP UV BE AT, and not backed up");
         assert_eq!(&ad[33..37], &[0, 0, 0, 0]);
         let aaguid: String = ad[37..53].iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
@@ -581,8 +585,8 @@ mod tests {
 
         let signin = assert_device_bound("webauthn.io", true);
         assert_eq!(signin.len(), 37);
-        assert_eq!(signin[32], 0x05, "UP UV");
-        assert_eq!(assert_device_bound("webauthn.io", false)[32], 0x01, "UP");
+        assert_eq!(signin[32], 0x0d, "UP UV BE");
+        assert_eq!(assert_device_bound("webauthn.io", false)[32], 0x09, "UP BE");
         // A synced passkey's sign-in keeps both backup flags.
         assert_eq!(authenticator_data("webauthn.io", true, None)[32], 0x1d);
     }

@@ -136,7 +136,7 @@ pub struct PasskeyDeviceRegistration {
 
 /// A registration around a key made in the device's secure hardware; `x`
 /// and `y` are its public coordinates. It carries the device-bound AAGUID
-/// and leaves the backup flags clear.
+/// and leaves the backup-state flag clear.
 #[uniffi::export]
 pub fn passkey_register_device_bound(
     rp_id: String,
