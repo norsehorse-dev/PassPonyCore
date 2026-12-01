@@ -432,6 +432,49 @@ pub fn entry_set_field_values(content: Vec<u8>, key: String, values: Vec<String>
     entry.to_bytes().to_vec()
 }
 
+/// A shared entry once its file is decrypted (3.0): the sender's name
+/// for it, made safe as a store path, and the entry's bytes.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SharedEntry {
+    pub name: String,
+    pub content: Vec<u8>,
+}
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum ShareError {
+    #[error("this is not a shared PassPony entry")]
+    NotAShare,
+    #[error("this entry was shared by a newer PassPony")]
+    NewerVersion,
+}
+
+/// The bytes to encrypt to the receiver's key: a one-line header naming
+/// the entry, then the entry. Passkey lines are removed unless
+/// `include_passkeys` is true.
+#[uniffi::export]
+pub fn share_pack(name: String, content: Vec<u8>, include_passkeys: bool) -> Vec<u8> {
+    pass_core::share::pack(&name, &content, include_passkeys)
+}
+
+/// Read decrypted share bytes back into a name and an entry.
+#[uniffi::export]
+pub fn share_unpack(payload: Vec<u8>) -> Result<SharedEntry, ShareError> {
+    match pass_core::share::unpack(&payload) {
+        Ok(shared) => Ok(SharedEntry {
+            name: shared.name,
+            content: shared.content,
+        }),
+        Err(pass_core::share::ShareError::NotAShare) => Err(ShareError::NotAShare),
+        Err(pass_core::share::ShareError::NewerVersion(_)) => Err(ShareError::NewerVersion),
+    }
+}
+
+/// A file name for a share of the entry `name`, ending `.passpony-entry`.
+#[uniffi::export]
+pub fn share_file_name(name: String) -> String {
+    pass_core::share::file_name(&name)
+}
+
 /// The entry's notes (3.0): the lines after the first that are neither
 /// a `key: value` field nor an `otpauth://` line, joined with `\n`.
 #[uniffi::export]
