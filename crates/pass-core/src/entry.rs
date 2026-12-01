@@ -259,6 +259,83 @@ impl Entry {
         false
     }
 
+    /// Make the field lines for `key` hold exactly `values`, in order
+    /// (3.0: several `url:` lines on one entry). Does nothing, byte for
+    /// byte, when they already do, spaces around a value aside. Otherwise the lines that exist keep
+    /// their place and their key text and take the new values in order,
+    /// surplus lines are removed, and further values are appended at the
+    /// end as `key: value`. Blank values are dropped and a value is one
+    /// line: anything after a line break is not written. Other lines
+    /// keep their bytes and their order. Line 1 is never touched.
+    pub fn set_field_values(&mut self, key: &str, values: &[&str]) {
+        let wanted: Vec<&str> = values
+            .iter()
+            .map(|v| v.split(['\n', '\r']).next().unwrap_or("").trim())
+            .filter(|v| !v.is_empty())
+            .collect();
+        let current: Vec<&str> = self
+            .fields()
+            .into_iter()
+            .filter(|f| f.key == key)
+            .map(|f| f.value.trim())
+            .collect();
+        if current == wanted {
+            return;
+        }
+        let mut out: Vec<u8> = Vec::with_capacity(self.raw.len() + 16);
+        let raw_len = self.raw.len();
+        let mut offset = 0usize;
+        let mut line_no = 0usize;
+        let mut next = 0usize;
+        while offset < raw_len {
+            let end = self.raw[offset..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map(|i| offset + i)
+                .unwrap_or(raw_len);
+            let stop = if end < raw_len { end + 1 } else { end };
+            let line = &self.raw[offset..end];
+            let mut handled = false;
+            if line_no > 0 {
+                if let Ok(text) = std::str::from_utf8(line) {
+                    if !text.starts_with("otpauth://") {
+                        if let Some((k, v)) = text.split_once(':') {
+                            if k.trim_end() == key {
+                                handled = true;
+                                if let Some(value) = wanted.get(next) {
+                                    // The key text and the colon stay as
+                                    // they are; one space unless the old
+                                    // value had none. A CRLF line keeps
+                                    // its carriage return.
+                                    out.extend_from_slice(k.as_bytes());
+                                    out.push(b':');
+                                    if v.starts_with(' ') || v.trim_end_matches('\r').is_empty() {
+                                        out.push(b' ');
+                                    }
+                                    out.extend_from_slice(value.as_bytes());
+                                    if v.ends_with('\r') {
+                                        out.push(b'\r');
+                                    }
+                                    out.extend_from_slice(&self.raw[end..stop]);
+                                    next += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !handled {
+                out.extend_from_slice(&self.raw[offset..stop]);
+            }
+            offset = stop;
+            line_no += 1;
+        }
+        self.raw = out;
+        for value in &wanted[next.min(wanted.len())..] {
+            self.append_field(key, value);
+        }
+    }
+
     /// Notes (3.0): the lines after the first that are neither a
     /// `key: value` field nor an `otpauth://` line, which is the free text
     /// `pass insert -m` users put under the password. Returned joined with
@@ -682,5 +759,56 @@ mod tests {
             format!("pw\n{URI}\nurl: b\notpauth: not a uri\n").as_bytes()
         );
         assert_eq!(e.otpauth(), Some(URI));
+    }
+
+    fn urls(e: &Entry) -> Vec<String> {
+        e.fields()
+            .into_iter()
+            .filter(|f| f.key == "url")
+            .map(|f| f.value.to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn set_field_values_that_match_change_no_byte() {
+        let raw = b"pw\nurl:a.example\nuser: k\nurl:  b.example\nlast".to_vec();
+        let mut e = Entry::from_bytes(raw.clone());
+        e.set_field_values("url", &["a.example", " b.example"]);
+        assert_eq!(e.to_bytes(), raw.as_slice());
+    }
+
+    #[test]
+    fn set_field_values_rewrites_in_place_then_appends() {
+        let mut e =
+            Entry::from_bytes(b"pw\nurl: a\nuser: k\nURL : keep\nurl:b\nnote line\n".to_vec());
+        e.set_field_values("url", &["one", "two", "three", "", "  "]);
+        assert_eq!(
+            e.to_bytes(),
+            b"pw\nurl: one\nuser: k\nURL : keep\nurl:two\nnote line\nurl: three\n"
+        );
+        assert_eq!(urls(&e), ["one", "two", "three"]);
+    }
+
+    #[test]
+    fn set_field_values_removes_surplus_lines_and_can_remove_all() {
+        let mut e = Entry::from_bytes(b"pw\nurl: a\nuser: k\nurl: b\nurl: c".to_vec());
+        e.set_field_values("url", &["only"]);
+        assert_eq!(e.to_bytes(), b"pw\nurl: only\nuser: k\n");
+        e.set_field_values("url", &[]);
+        assert_eq!(e.to_bytes(), b"pw\nuser: k\n");
+        e.set_field_values("url", &["back"]);
+        assert_eq!(e.to_bytes(), b"pw\nuser: k\nurl: back\n");
+    }
+
+    #[test]
+    fn set_field_values_leaves_line_one_the_code_and_crlf_alone() {
+        let mut e = Entry::from_bytes(
+            format!("url: not a field\r\nurl: a\r\n{URI}\r\npasskey: x\r\n").into_bytes(),
+        );
+        e.set_field_values("url", &["b\nsmuggled: line"]);
+        assert_eq!(
+            e.to_bytes(),
+            format!("url: not a field\r\nurl: b\r\n{URI}\r\npasskey: x\r\n").as_bytes()
+        );
     }
 }

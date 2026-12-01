@@ -421,6 +421,17 @@ pub fn entry_set_field(content: Vec<u8>, key: String, value: String) -> Vec<u8> 
     entry.to_bytes().to_vec()
 }
 
+/// Content whose field lines for `key` hold exactly `values`, in order
+/// (3.0: several `url:` lines on one entry). Unchanged, byte for byte,
+/// when they already do; an empty list removes every line for the key.
+#[uniffi::export]
+pub fn entry_set_field_values(content: Vec<u8>, key: String, values: Vec<String>) -> Vec<u8> {
+    let mut entry = pass_core::entry::Entry::from_bytes(content);
+    let values: Vec<&str> = values.iter().map(String::as_str).collect();
+    entry.set_field_values(&key, &values);
+    entry.to_bytes().to_vec()
+}
+
 /// The entry's notes (3.0): the lines after the first that are neither
 /// a `key: value` field nor an `otpauth://` line, joined with `\n`.
 #[uniffi::export]
