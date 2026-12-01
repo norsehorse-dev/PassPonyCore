@@ -82,6 +82,36 @@ pub fn entry_remove_passkey(content: Vec<u8>, credential_id: Vec<u8>) -> Vec<u8>
     entry.to_bytes().to_vec()
 }
 
+/// The entry line value for a passkey that was made elsewhere (3.0,
+/// credential exchange import): the parts as another password manager
+/// hands them over, `key_pkcs8` being the private key as PKCS#8 DER.
+/// Checked the same way a line read from an entry is, so a passkey that
+/// imports is one that reads back.
+#[uniffi::export]
+pub fn passkey_from_parts(
+    credential_id: Vec<u8>,
+    rp_id: String,
+    username: String,
+    user_display_name: String,
+    user_handle: Vec<u8>,
+    key_pkcs8: Vec<u8>,
+) -> Result<String, PasskeyError> {
+    let passkey = Passkey {
+        credential_id,
+        rp_id,
+        username,
+        user_display_name,
+        user_handle,
+        key: key_pkcs8,
+        fido2_extensions: None,
+    };
+    let value = passkey.to_value();
+    Passkey::from_value(&value).map_err(|e| PasskeyError::BadPasskey {
+        reason: e.to_string(),
+    })?;
+    Ok(value)
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PasskeyRegistration {
     /// Store as `passkey: <value>` with `entry_add_passkey`.
@@ -278,4 +308,40 @@ pub fn commit_message_passkey_add(name: String) -> String {
 #[uniffi::export]
 pub fn commit_message_passkey_remove(name: String) -> String {
     pass_core::git::messages::passkey_remove(&name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(user_handle: Vec<u8>, key: Vec<u8>) -> Result<String, PasskeyError> {
+        passkey_from_parts(
+            vec![1, 2, 3, 4],
+            "example.com".to_owned(),
+            "kevin@example.com".to_owned(),
+            "Kevin".to_owned(),
+            user_handle,
+            key,
+        )
+    }
+
+    #[test]
+    fn a_passkey_from_parts_reads_back_from_an_entry() {
+        let value = parts(vec![9, 9], vec![0x30, 0x03, 0x02, 0x01, 0x00]).unwrap();
+        let content = entry_add_passkey(b"hunter2\n".to_vec(), value.clone());
+        let found = entry_passkeys(content);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].value, value);
+        assert_eq!(found[0].credential_id, vec![1, 2, 3, 4]);
+        assert_eq!(found[0].rp_id, "example.com");
+        assert_eq!(found[0].username, "kevin@example.com");
+        assert_eq!(found[0].user_handle, vec![9, 9]);
+    }
+
+    #[test]
+    fn parts_that_would_not_read_back_are_refused() {
+        assert!(parts(vec![], vec![0x30, 0x00]).is_err());
+        assert!(parts(vec![1; 65], vec![0x30, 0x00]).is_err());
+        assert!(parts(vec![1], vec![0x04, 0x00]).is_err());
+    }
 }
