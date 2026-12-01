@@ -15,8 +15,9 @@
 //! 16-byte credential id, the relying party's user handle stored as given,
 //! signature counter 0 (a counter cannot stay monotonic across devices that
 //! sync through git), and the app's unlock gate as user verification. The
-//! backup-eligible and backup-state flags are set, since every passkey
-//! lives in a synced entry.
+//! backup-eligible and backup-state flags are set: a passkey in a synced
+//! entry is both, and iOS takes nothing else from a provider, which is why
+//! the device-bound kind carries them too.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -59,11 +60,12 @@ pub const AAGUID_DEVICE_BOUND: [u8; 16] = [
 pub enum Authenticator {
     /// The key is a line in a synced entry: backup eligible, backed up.
     Synced,
-    /// The key lives in one device's secure hardware. Reported as backup
-    /// eligible but not backed up: iOS refuses a registration from a
-    /// credential provider whose backup-eligible flag is clear (found on a
-    /// device, Nov 2026), and backup state is the flag that says whether a
-    /// copy exists anywhere else. For this kind it never does.
+    /// The key lives in one device's secure hardware and no copy exists.
+    /// It is reported as backup eligible and backed up all the same: iOS
+    /// accepts a credential provider's registration only with both flags
+    /// set (found on a device, Nov 2026; with either one clear the answer
+    /// is dropped). So the flags say less than the truth for this kind,
+    /// and only its AAGUID tells a relying party what it is.
     DeviceBound,
 }
 
@@ -129,11 +131,9 @@ pub fn spki_es256(x: &[u8], y: &[u8]) -> Result<Vec<u8>, WebAuthnError> {
     Ok(out)
 }
 
-fn flags(kind: Authenticator, user_verified: bool, attested: bool) -> u8 {
-    let mut f = FLAG_UP | FLAG_BE;
-    if kind == Authenticator::Synced {
-        f |= FLAG_BS;
-    }
+fn flags(_kind: Authenticator, user_verified: bool, attested: bool) -> u8 {
+    // Both kinds carry both backup flags; see `Authenticator::DeviceBound`.
+    let mut f = FLAG_UP | FLAG_BE | FLAG_BS;
     if user_verified {
         f |= FLAG_UV;
     }
@@ -154,7 +154,7 @@ pub fn authenticator_data(
 }
 
 /// Authenticator data for either kind. A device-bound passkey reports its
-/// own AAGUID and leaves the backup-state flag clear. The counter stays
+/// own AAGUID; the flags are the same for both. The counter stays
 /// zero for both: the hardware keeps no counter, and a made-up one would
 /// only add a way to break sign-in.
 pub fn authenticator_data_for(
@@ -568,7 +568,7 @@ mod tests {
         let reg = register_device_bound("webauthn.io", &x, &y, true).unwrap();
         let ad = &reg.authenticator_data;
         assert_eq!(&ad[..32], Sha256::digest(b"webauthn.io").as_slice());
-        assert_eq!(ad[32], 0x4d, "UP UV BE AT, and not backed up");
+        assert_eq!(ad[32], 0x5d, "UP UV BE BS AT, the only flags iOS accepts");
         assert_eq!(&ad[33..37], &[0, 0, 0, 0]);
         let aaguid: String = ad[37..53].iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
@@ -585,9 +585,13 @@ mod tests {
 
         let signin = assert_device_bound("webauthn.io", true);
         assert_eq!(signin.len(), 37);
-        assert_eq!(signin[32], 0x0d, "UP UV BE");
-        assert_eq!(assert_device_bound("webauthn.io", false)[32], 0x09, "UP BE");
-        // A synced passkey's sign-in keeps both backup flags.
+        assert_eq!(signin[32], 0x1d, "UP UV BE BS, as at registration");
+        assert_eq!(
+            assert_device_bound("webauthn.io", false)[32],
+            0x19,
+            "UP BE BS"
+        );
+        // The same flags as a synced passkey's sign-in.
         assert_eq!(authenticator_data("webauthn.io", true, None)[32], 0x1d);
     }
 

@@ -170,10 +170,12 @@ sites that show a provider name can show "PassPony".
 the Secure Enclave and never leaves it. Nothing about it is written to an
 entry, so it needs no store and does not sync, back up or export. It is
 registered with its own AAGUID, `de36bde8-b9fe-4c49-a9df-4d27ec12224c`,
-and with the backup-state flag clear, which is how a relying party tells
-it from a synced one. The backup-eligible flag stays set: iOS refuses a
-registration from a credential provider without it, so "eligible, not
-backed up" is the closest true statement the platform accepts. The core builds its bytes
+which is the only thing that tells a relying party it is not a synced one.
+Its flags are the same as a synced passkey's, backup eligible and backed
+up, although no copy of the key exists: iOS accepts a credential
+provider's registration only with both set and drops the answer
+otherwise (found on a device, Nov 2026). A site that decides from the
+flags alone therefore sees a backed-up passkey. The core builds its bytes
 (`register_device_bound`, `assert_device_bound`); the app keeps the key
 handle and the account details.
 
