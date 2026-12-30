@@ -383,3 +383,69 @@ fn history_reads_like_the_clis() {
     assert!(lines.contains(&"Add current contents of password store."));
     assert!(lines.contains(&"Configure git repository for age file diff."));
 }
+
+// --- symlink refusal ---
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+/// A bare remote with one commit, plus a plain git working clone of it
+/// ("attacker") and a GitStore clone ("victim").
+fn plain_pair(name: &str) -> (PathBuf, PathBuf, GitStore) {
+    let dir = scratch(name);
+    let remote = dir.join("remote.git");
+    Repositoryish::init_bare(&remote);
+    let attacker = dir.join("attacker");
+    git(&dir, &["clone", "-q", remote.to_str().unwrap(), "attacker"]);
+    git_config_identity(&attacker);
+    git(&attacker, &["checkout", "-q", "-b", "main"]);
+    fs::write(attacker.join("a.age"), b"x").unwrap();
+    git(&attacker, &["add", "."]);
+    git(&attacker, &["commit", "-q", "-m", "seed"]);
+    git(&attacker, &["push", "-q", "origin", "main"]);
+    let victim = GitStore::clone_from(remote.to_str().unwrap(), dir.join("victim"), None).unwrap();
+    git_config_identity(&dir.join("victim"));
+    (dir, attacker, victim)
+}
+
+#[test]
+fn sync_refuses_an_incoming_symlink() {
+    let (dir, attacker, victim) = plain_pair("symlink-sync");
+    std::os::unix::fs::symlink("/etc/passwd", attacker.join("web.age")).unwrap();
+    git(&attacker, &["add", "."]);
+    git(&attacker, &["commit", "-q", "-m", "link"]);
+    git(&attacker, &["push", "-q", "origin", "main"]);
+    let err = victim.sync(&mut no_conflict_expected).unwrap_err();
+    assert!(
+        matches!(&err, pass_core::git::GitError::SymlinkRefused(p) if p == "web.age"),
+        "{err}"
+    );
+    assert!(!dir.join("victim/web.age").exists());
+    assert!(fs::symlink_metadata(dir.join("victim/web.age")).is_err());
+}
+
+#[test]
+fn clone_refuses_a_symlink_and_leaves_nothing() {
+    let (dir, attacker, _victim) = plain_pair("symlink-clone");
+    fs::create_dir_all(attacker.join("sub")).unwrap();
+    std::os::unix::fs::symlink("../a.age", attacker.join("sub/b.age")).unwrap();
+    git(&attacker, &["add", "."]);
+    git(&attacker, &["commit", "-q", "-m", "link"]);
+    git(&attacker, &["push", "-q", "origin", "main"]);
+    let dest = dir.join("second");
+    let err = GitStore::clone_from(dir.join("remote.git").to_str().unwrap(), &dest, None)
+        .err()
+        .expect("clone must fail");
+    assert!(
+        matches!(&err, pass_core::git::GitError::SymlinkRefused(p) if p == "sub/b.age"),
+        "{err}"
+    );
+    assert!(!dest.exists());
+}
